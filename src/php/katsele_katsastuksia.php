@@ -10,6 +10,9 @@ $sql = "SELECT katsastukset.*, ajoneuvot.merkki,
         ORDER BY katsastukset.katsastuspaiva DESC";
 
 $tulos = $yhteys->query($sql);
+
+// Haetaan mahdollinen viesti
+$viesti = $_GET["viesti"] ?? "";
 ?>
 
 <!DOCTYPE html>
@@ -18,13 +21,12 @@ $tulos = $yhteys->query($sql);
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ajoneuvosi katsastukset</title>
-    <escape><link rel="stylesheet" href="../style.css"></escape>
+    <link rel="stylesheet" href="../styles.css">
 </head>
 <body>
 
 <header class="site-header">
     <a href="../index.php" class="logo">Huollot</a>
-
     <nav>
         <a href="../index.php">Etusivu</a>
         <a href="katsele_ajoneuvoja.php">Ajoneuvot</a>
@@ -36,74 +38,67 @@ $tulos = $yhteys->query($sql);
     </nav>
 </header>
 
-<main>
-
+<main class="content-container">
     <p class="eyebrow">KATSASTUKSET</p>
     <h1>Katsastusten hallinta</h1>
     <p>Tarkastele ajoneuvojesi katsastushistoriaa ja seuraavia katsastusajankohtia.</p>
-
+    <?php if ($viesti === "katsastus_poistettu") { ?>
+        <p class="viesti onnistuminen">
+            Katsastus poistettiin onnistuneesti.
+        </p>
+    <?php } elseif ($viesti === "katsastus_ei_loytynyt") { ?>
+        <p class="viesti virhe">
+            Katsastusta ei löytynyt.
+        </p>
+    <?php } ?>
     <div class="table-container">
         <table>
-
             <tr>
                 <th>Ajoneuvo</th>
                 <th>Rekisterinumero</th>
                 <th>Viimeisin katsastus</th>
                 <th>Seuraava katsastus</th>
+                <th>Kilometrit</th>
                 <th>Huomautukset</th>
                 <th>Toiminnot</th>
             </tr>
-
-            <?php while ($rivi = $tulos->fetch_assoc()) { ?>
-
+            <?php if ($tulos->num_rows > 0) { ?>
+                <?php while ($rivi = $tulos->fetch_assoc()) { ?>
+                    <tr>
+                        <td>
+                            <?php
+                            echo htmlspecialchars(
+                                $rivi['merkki'] . " " . ($rivi['malli'] ?? '')
+                            );
+                            ?>
+                        </td>
+                        <td><?php echo htmlspecialchars($rivi['reknro']); ?></td>
+                        <td><?php echo htmlspecialchars($rivi['katsastuspaiva']); ?></td>
+                        <td><?php echo htmlspecialchars($rivi['seuraava_katsastus'] ?? '');?></td>
+                        <td><?php echo htmlspecialchars($rivi['kilometrimaara'] ?? '');?> km</td>
+                        <td><?php echo htmlspecialchars($rivi['huomautukset'] ?? '');?></td>
+                        <td>
+                            <div class="katsastus-toiminnot">
+                                <a href="muokkaa_katsastusta.php?id=<?php echo (int) $rivi['katsastus_id']; ?>"
+                                   class="btn-muokkaa">Muokkaa</a>
+                                <form method="POST" action="poista_katsastus.php"
+                                      onsubmit="return confirm('Haluatko varmasti poistaa tämän katsastuksen?');">
+                                    <input type="hidden" name="katsastus_id"
+                                           value="<?php echo (int) $rivi['katsastus_id']; ?>">
+                                    <button type="submit">Poista</button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                <?php } ?>
+            <?php } else { ?>
                 <tr>
-                    <td>
-                        <?php echo htmlspecialchars($rivi['merkki'] . " " . $rivi['malli']); ?>
-                    </td>
-
-                    <td>
-                        <?php echo htmlspecialchars($rivi['reknro']); ?>
-                    </td>
-
-                    <td>
-                        <?php echo htmlspecialchars($rivi['katsastuspaiva']); ?>
-                    </td>
-
-                    <td>
-                        <?php echo htmlspecialchars($rivi['seuraava_katsastus']); ?>
-                    </td>
-
-                    <td>
-                        <?php echo htmlspecialchars($rivi['huomautukset']); ?>
-                    </td>
-
-                    <td>
-                        <div class="katsastus-toiminnot">
-
-                            <a href="muokkaa_katsastusta.php?id=<?php echo $rivi['katsastus_id']; ?>"
-                               class="btn-muokkaa">Muokkaa</a>
-
-                            <form method="POST" action="poista_katsastus.php"
-                                  onsubmit="return confirm('Haluatko varmasti poistaa tämän katsastuksen?');">
-
-                                <input type="hidden" name="poista_id"
-                                       value="<?php echo $rivi['katsastus_id']; ?>">
-
-                                <button type="submit">Poista</button>
-
-                            </form>
-
-                        </div>
-                    </td>
+                    <td colspan="7">Katsastuksia ei ole vielä lisätty.</td>
                 </tr>
-
             <?php } ?>
-
         </table>
     </div>
-
     <p><a href="lisaa_katsastus.php">+ Lisää katsastus</a></p>
-
 </main>
 
 <footer class="site-footer">
