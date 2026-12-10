@@ -3,27 +3,20 @@ require_once "../db.php";
 
 $virhe = "";
 
-$id = isset($_GET["id"]) ? (int) $_GET["id"] : 0;
+$id = isset($_GET["id"]) ? (int) $_GET["id"] : (int) ($_POST["id"] ?? 0);
+
+$kuvakansio = __DIR__ . "/../uploads/huollot/";
 
 // Haetaan muokattava huolto
 $stmt = $yhteys->prepare(
     "SELECT * FROM huollot WHERE huolto_id = ?"
 );
-
 $stmt->bind_param("i", $id);
 $stmt->execute();
 
 $tulos = $stmt->get_result();
 $huolto = $tulos->fetch_assoc();
-
 $stmt->close();
-
-// Haetaan ajoneuvot pudotusvalikkoa varten
-$ajoneuvot = $yhteys->query(
-    "SELECT auto_id, merkki, malli, reknro
-     FROM ajoneuvot
-     ORDER BY merkki, malli"
-);
 
 // Alustetaan lomakkeen tiedot
 if ($huolto) {
@@ -35,10 +28,59 @@ if ($huolto) {
     $hinta = $huolto["hinta"];
 }
 
-// Käsitellään lomakkeen lähetys
-if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
+// Käsitellään yksittäisen kuvan poistaminen
+if (
+    $_SERVER["REQUEST_METHOD"] === "POST" &&
+    ($_POST["toiminto"] ?? "") === "poista_kuva" &&
+    $huolto
+) {
+    $kuva_id = (int) ($_POST["kuva_id"] ?? 0);
 
-    $id = (int) $_POST["id"];
+    $stmt = $yhteys->prepare(
+        "SELECT tiedostopolku
+         FROM huollon_kuvat
+         WHERE kuva_id = ? AND huolto_id = ?"
+    );
+    $stmt->bind_param("ii", $kuva_id, $id);
+    $stmt->execute();
+
+    $kuvatulos = $stmt->get_result();
+    $kuva = $kuvatulos->fetch_assoc();
+    $stmt->close();
+
+    if ($kuva) {
+        $stmt = $yhteys->prepare(
+            "DELETE FROM huollon_kuvat
+             WHERE kuva_id = ? AND huolto_id = ?"
+        );
+        $stmt->bind_param("ii", $kuva_id, $id);
+
+        if ($stmt->execute()) {
+            $polku = $kuvakansio . basename($kuva["tiedostopolku"]);
+
+            if (is_file($polku)) {
+                unlink($polku);
+            }
+
+            $stmt->close();
+
+            header("Location: muokkaa_huoltoa.php?id=" . $id);
+            exit();
+        }
+
+        $virhe = "Kuvan poistaminen epäonnistui.";
+        $stmt->close();
+    } else {
+        $virhe = "Kuvaa ei löytynyt.";
+    }
+}
+
+// Käsitellään lomakkeen lähetys
+if (
+    $_SERVER["REQUEST_METHOD"] === "POST" &&
+    ($_POST["toiminto"] ?? "") !== "poista_kuva" &&
+    $huolto
+) {
     $auto_id = (int) ($_POST["auto_id"] ?? 0);
     $paivamaara = trim($_POST["paivamaara"] ?? "");
     $kilometrimaara = trim($_POST["kilometrimaara"] ?? "");
@@ -64,48 +106,163 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
     } else {
 
         // Tyhjä hinta tallennetaan nollana
-        if ($hinta === "") {
-            $hinta = 0;
-        } else {
-            $hinta = (float) $hinta;
+        $hinta = ($hinta === "") ? 0 : (float) $hinta;
+
+        // Tarkistetaan mahdolliset uudet kuvat ennen tallentamista
+        $uudetKuvat = [];
+        $kuvavirhe = "";
+
+        if (isset($_FILES["kuittikuvat"])) {
+            $tiedostot = $_FILES["kuittikuvat"];
+
+            $sallitutTyypit = [
+                "image/jpeg" => "jpg",
+                "image/png" => "png",
+                "image/webp" => "webp"
+            ];
+
+            for ($i = 0; $i < count($tiedostot["name"]); $i++) {
+
+                if ($tiedostot["error"][$i] === UPLOAD_ERR_NO_FILE) {
+                    continue;
+                }
+
+                if ($tiedostot["error"][$i] !== UPLOAD_ERR_OK) {
+                    $kuvavirhe = "Kuvan lataamisessa tapahtui virhe.";
+                    break;
+                }
+
+                if ($tiedostot["size"][$i] > 5 * 1024 * 1024) {
+                    $kuvavirhe = "Yhden kuvan enimmäiskoko on 5 Mt.";
+                    break;
+                }
+
+                $valiaikainen = $tiedostot["tmp_name"][$i];
+
+                $finfo = new finfo(FILEINFO_MIME_TYPE);
+                $mime = $finfo->file($valiaikainen);
+
+                if (
+                    !isset($sallitutTyypit[$mime]) ||
+                    getimagesize($valiaikainen) === false
+                ) {
+                    $kuvavirhe = "Vain JPG-, PNG- ja WEBP-kuvat ovat sallittuja.";
+                    break;
+                }
+
+                $uudetKuvat[] = [
+                    "tmp_name" => $valiaikainen,
+                    "nimi" => bin2hex(random_bytes(16)) . "." . $sallitutTyypit[$mime]
+                ];
+            }
         }
 
-        // Päivitetään huollon tiedot
-        $sql = "UPDATE huollot SET
-                auto_id = ?,
-                paivamaara = ?,
-                kilometrimaara = ?,
-                huollon_nimi = ?,
-                kuvaus = ?,
-                hinta = ?
-                WHERE huolto_id = ?";
-
-        $stmt = $yhteys->prepare($sql);
-
-        $stmt->bind_param(
-            "isissdi",
-            $auto_id,
-            $paivamaara,
-            $kilometrimaara,
-            $huollon_nimi,
-            $kuvaus,
-            $hinta,
-            $id
-        );
-
-        if ($stmt->execute()) {
-
-            $stmt->close();
-
-            header("Location: katsele_huoltoja.php?viesti=huolto_muokattu");
-            exit();
+        if ($kuvavirhe !== "") {
+            $virhe = $kuvavirhe;
 
         } else {
-            $virhe = "Huollon päivittäminen epäonnistui: " . $stmt->error;
-            $stmt->close();
+
+            // Päivitetään huollon tiedot
+            $sql = "UPDATE huollot SET
+                    auto_id = ?,
+                    paivamaara = ?,
+                    kilometrimaara = ?,
+                    huollon_nimi = ?,
+                    kuvaus = ?,
+                    hinta = ?
+                    WHERE huolto_id = ?";
+
+            $stmt = $yhteys->prepare($sql);
+
+            $stmt->bind_param(
+                "isissdi",
+                $auto_id,
+                $paivamaara,
+                $kilometrimaara,
+                $huollon_nimi,
+                $kuvaus,
+                $hinta,
+                $id
+            );
+
+            if ($stmt->execute()) {
+                $stmt->close();
+
+                // Tallennetaan mahdolliset uudet kuvat
+                $kuvienTallennusOnnistui = true;
+
+                if (!empty($uudetKuvat)) {
+
+                    if (!is_dir($kuvakansio) || !is_writable($kuvakansio)) {
+                        $kuvienTallennusOnnistui = false;
+                    } else {
+
+                        $kuvastmt = $yhteys->prepare(
+                            "INSERT INTO huollon_kuvat
+                             (huolto_id, tiedostopolku)
+                             VALUES (?, ?)"
+                        );
+
+                        foreach ($uudetKuvat as $uusiKuva) {
+
+                            $kohde = $kuvakansio . $uusiKuva["nimi"];
+                            $tiedostopolku = "uploads/huollot/" . $uusiKuva["nimi"];
+
+                            if (!move_uploaded_file($uusiKuva["tmp_name"], $kohde)) {
+                                $kuvienTallennusOnnistui = false;
+                                break;
+                            }
+
+                            $kuvastmt->bind_param(
+                                "is",
+                                $id,
+                                $tiedostopolku
+                            );
+
+                            if (!$kuvastmt->execute()) {
+                                unlink($kohde);
+                                $kuvienTallennusOnnistui = false;
+                                break;
+                            }
+                        }
+
+                        $kuvastmt->close();
+                    }
+                }
+
+                if ($kuvienTallennusOnnistui) {
+                    header("Location: katsele_huoltoja.php?viesti=huolto_muokattu");
+                    exit();
+                } else {
+                    $virhe = "Huollon tiedot tallentuivat, mutta kaikkien kuvien tallentaminen ei onnistunut.";
+                }
+
+            } else {
+                $virhe = "Huollon päivittäminen epäonnistui: " . $stmt->error;
+                $stmt->close();
+            }
         }
     }
 }
+
+// Haetaan ajoneuvot pudotusvalikkoa varten
+$ajoneuvot = $yhteys->query(
+    "SELECT auto_id, merkki, malli, reknro
+     FROM ajoneuvot
+     ORDER BY merkki, malli"
+);
+
+// Haetaan huollon nykyiset kuvat
+$kuvastmt = $yhteys->prepare(
+    "SELECT kuva_id, tiedostopolku
+     FROM huollon_kuvat
+     WHERE huolto_id = ?
+     ORDER BY kuva_id ASC"
+);
+$kuvastmt->bind_param("i", $id);
+$kuvastmt->execute();
+
+$kuvat = $kuvastmt->get_result();
 ?>
 
 <!DOCTYPE html>
@@ -142,7 +299,38 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
             </div>
         <?php } ?>
         <?php if ($huolto) { ?>
-            <form method="POST">
+            <h2>Nykyiset kuittikuvat</h2>
+            <?php if ($kuvat->num_rows > 0) { ?>
+                <div class="kuittikuvat">
+                    <?php while ($kuva = $kuvat->fetch_assoc()) {
+                        $kuvanOsoite = "../" . $kuva["tiedostopolku"];?>
+                        <div class="kuittikuva">
+                            <a href="<?php echo htmlspecialchars($kuvanOsoite); ?>"
+                               target="_blank"
+                               rel="noopener noreferrer">
+                                <img
+                                    src="<?php echo htmlspecialchars($kuvanOsoite); ?>"
+                                    alt="Huollon kuittikuva"
+                                    style="width: 120px; height: 120px; object-fit: cover; border-radius: 6px;">
+                            </a>
+                            <form method="POST"
+                                  onsubmit="return confirm('Haluatko varmasti poistaa tämän kuvan?');">
+                                <input type="hidden" name="id"
+                                       value="<?php echo (int) $id; ?>">
+                                <input type="hidden" name="kuva_id"
+                                       value="<?php echo (int) $kuva["kuva_id"]; ?>">
+                                <input type="hidden" name="toiminto"
+                                       value="poista_kuva">
+                                <button type="submit">Poista kuva</button>
+                            </form>
+                        </div>
+                    <?php } ?>
+                </div>
+            <?php } else { ?>
+                <p>Tälle huollolle ei ole vielä lisätty kuittikuvia.</p>
+            <?php } ?>
+            <h2>Huollon tiedot</h2>
+            <form method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="id"
                        value="<?php echo (int) $id; ?>">
                 <label for="auto_id">Ajoneuvo:</label>
@@ -152,18 +340,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
                         <option
                             value="<?php echo (int) $rivi["auto_id"]; ?>"
                             <?php echo $auto_id == $rivi["auto_id"] ? "selected" : ""; ?>>
-                            <?php
-                            echo htmlspecialchars(
-                                $rivi["merkki"] . " " .
-                                ($rivi["malli"] ?? "") . " (" .
-                                $rivi["reknro"] . ")"
-                            );
-                            ?>
+                            <?php echo htmlspecialchars($rivi["merkki"] . " " .($rivi["malli"] ?? "") . " (" .$rivi["reknro"] . ")");?>
                         </option>
                     <?php } ?>
                 </select>
                 <label for="paivamaara">Huollon päivämäärä:</label>
-
                 <input type="date"
                        id="paivamaara"
                        name="paivamaara"
@@ -171,7 +352,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
                        required>
 
                 <label for="kilometrimaara">Kilometrimäärä:</label>
-
                 <input type="number"
                        id="kilometrimaara"
                        name="kilometrimaara"
@@ -180,7 +360,6 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
                        required>
 
                 <label for="huollon_nimi">Huollon nimi:</label>
-
                 <input type="text"
                        id="huollon_nimi"
                        name="huollon_nimi"
@@ -188,14 +367,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
                        required>
 
                 <label for="kuvaus">Kuvaus:</label>
-
                 <textarea id="kuvaus"
                           name="kuvaus"><?php
                     echo htmlspecialchars($kuvaus ?? '');
                 ?></textarea>
 
                 <label for="hinta">Hinta (€):</label>
-
                 <input type="number"
                        id="hinta"
                        name="hinta"
@@ -203,15 +380,22 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && $huolto) {
                        min="0"
                        value="<?php echo htmlspecialchars($hinta); ?>">
 
+                <label for="kuittikuvat">Lisää uusia kuittikuvia:</label>
+                <input
+                    type="file"
+                    id="kuittikuvat"
+                    name="kuittikuvat[]"
+                    accept="image/jpeg,image/png,image/webp"
+                    multiple>
+
+                <p>Voit lisätä useita kuvia kerralla. Yhden kuvan enimmäiskoko on 5 Mt.</p>
                 <button type="submit">Tallenna muutokset</button>
             </form>
         <?php } else { ?>
             <p>Huoltoa ei löytynyt.</p>
         <?php } ?>
         <p>
-            <a href="katsele_huoltoja.php">
-                ← Takaisin huoltoihin
-            </a>
+            <a href="katsele_huoltoja.php">← Takaisin huoltoihin</a>
         </p>
     </div>
 </main>
