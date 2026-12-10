@@ -1,8 +1,17 @@
 <?php
 require_once "../db.php";
 
-// Haetaan kaikki ajoneuvot tietokannasta
-$sql = "SELECT * FROM ajoneuvot ORDER BY auto_id DESC";
+// Haetaan ajoneuvot ja niiden seuraavat katsastukset
+$sql = "SELECT
+            ajoneuvot.*,
+            MIN(katsastukset.seuraava_katsastus) AS seuraava_katsastus
+        FROM ajoneuvot
+        LEFT JOIN katsastukset
+            ON ajoneuvot.auto_id = katsastukset.auto_id
+            AND katsastukset.seuraava_katsastus >= CURDATE()
+        GROUP BY ajoneuvot.auto_id
+        ORDER BY ajoneuvot.auto_id DESC";
+
 $tulos = $yhteys->query($sql);
 
 // Haetaan mahdollinen viesti
@@ -48,8 +57,6 @@ $viesti = $_GET["viesti"] ?? "";
             Ajoneuvoa ei löytynyt.
         </p>
     <?php } ?>
-    <label for="autohaku">Etsi ajoneuvoa:</label>
-    <input type="text" id="autohaku" placeholder="Kirjoita hakusana...">
     <div class="table-container">
         <table>
             <tr>
@@ -59,6 +66,8 @@ $viesti = $_GET["viesti"] ?? "";
                 <th>Malli</th>
                 <th>Vuosimalli</th>
                 <th>Kilometrimäärä</th>
+                <th>Seuraava katsastus</th>
+                <th>Lisätiedot</th>
                 <th>Toiminnot</th>
             </tr>
             <?php if ($tulos->num_rows > 0) { ?>
@@ -70,8 +79,14 @@ $viesti = $_GET["viesti"] ?? "";
                         <td><?php echo htmlspecialchars($rivi['malli'] ?? ''); ?></td>
                         <td><?php echo htmlspecialchars($rivi['vuosimalli'] ?? ''); ?></td>
                         <td><?php echo htmlspecialchars($rivi['kilometrimaara']); ?> km</td>
+                        <td><?php
+                            if ($rivi['seuraava_katsastus']) {
+                                echo date("d.m.Y", strtotime($rivi['seuraava_katsastus']));
+                            } else {
+                                echo "Ei tulevaa katsastusta";}?></td>
+                        <td><?php echo htmlspecialchars($rivi['lisatiedot']); ?></td>
                         <td>
-                            <div class="ajoneuvojen-toiminnot">
+                            <div class="toiminnot">
                                 <a href="muokkaa_ajoneuvoa.php?id=<?php echo (int) $rivi['auto_id']; ?>"
                                    class="btn-muokkaa">Muokkaa</a>
                                 <form method="POST" action="poista_ajoneuvo.php"
@@ -86,7 +101,7 @@ $viesti = $_GET["viesti"] ?? "";
                 <?php } ?>
             <?php } else { ?>
                 <tr>
-                    <td colspan="7">Ajoneuvoja ei ole vielä lisätty.</td>
+                    <td colspan="9">Ajoneuvoja ei ole vielä lisätty.</td>
                 </tr>
             <?php } ?>
         </table>

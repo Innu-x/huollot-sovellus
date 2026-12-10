@@ -59,7 +59,7 @@ $viesti = $_GET["viesti"] ?? "";
                 <th>Viimeisin katsastus</th>
                 <th>Seuraava katsastus</th>
                 <th>Kilometrit</th>
-                <th>Huomautukset</th>
+                <th>Huomiot</th>
                 <th>Toiminnot</th>
             </tr>
             <?php if ($tulos->num_rows > 0) { ?>
@@ -73,12 +73,12 @@ $viesti = $_GET["viesti"] ?? "";
                             ?>
                         </td>
                         <td><?php echo htmlspecialchars($rivi['reknro']); ?></td>
-                        <td><?php echo htmlspecialchars($rivi['katsastuspaiva']); ?></td>
-                        <td><?php echo htmlspecialchars($rivi['seuraava_katsastus'] ?? '');?></td>
+                        <td><?php echo date("d.m.Y", strtotime($rivi['katsastuspaiva'])); ?></td>
+                        <td><?php echo !empty($rivi['seuraava_katsastus']) ? date("d.m.Y", strtotime($rivi['seuraava_katsastus'])): '';?></td>
                         <td><?php echo htmlspecialchars($rivi['kilometrimaara'] ?? '');?> km</td>
                         <td><?php echo htmlspecialchars($rivi['huomautukset'] ?? '');?></td>
                         <td>
-                            <div class="katsastus-toiminnot">
+                            <div class="toiminnot">
                                 <a href="muokkaa_katsastusta.php?id=<?php echo (int) $rivi['katsastus_id']; ?>"
                                    class="btn-muokkaa">Muokkaa</a>
                                 <form method="POST" action="poista_katsastus.php"
