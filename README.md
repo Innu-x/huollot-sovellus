@@ -55,6 +55,9 @@ ajoneuvon tunnisteen (`auto_id`) avulla.
 
    `http://localhost/huollot-sovellus/src/index.php`
 
-## 6. Projektin tekijä
+## 6. AI:n käyttö
+Kuittikuvien tallentamisessa tuli vastaan palvelimen kansio-oikeuksiin liittyviä ongelmia. Selvitin ChatGPT:n avulla, millä käyttäjällä XAMPP:n Apache-palvelin toimii, ja sain ohjeet kansion kirjoitusoikeuksien korjaamiseen. 
+
+## 7. Projektin tekijä
 Iina Hirvonen
 2026
