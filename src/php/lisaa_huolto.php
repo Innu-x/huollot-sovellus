@@ -10,6 +10,9 @@ $huollon_nimi = "";
 $kuvaus = "";
 $hinta = "";
 
+// Kuvien tallennuskansio
+$kuvakansio = __DIR__ . "/../uploads/huollot/";
+
 // Haetaan ajoneuvot pudotusvalikkoa varten
 $sql = "SELECT auto_id, merkki, malli, reknro
         FROM ajoneuvot
@@ -47,34 +50,146 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         // Tyhjä hinta tallennetaan arvona 0
         $hinta = ($hinta === "") ? 0 : (float) $hinta;
 
-        // Tallennetaan huolto tietokantaan
-        $sql = "INSERT INTO huollot
-                (auto_id, paivamaara, kilometrimaara,
-                 huollon_nimi, kuvaus, hinta)
-                VALUES (?, ?, ?, ?, ?, ?)";
+        // Käsitellään valitut kuvat
+        $kuvat = [];
 
-        $stmt = $yhteys->prepare($sql);
+        if (isset($_FILES["kuittikuvat"])) {
 
-        $stmt->bind_param(
-            "isissd",
-            $auto_id,
-            $paivamaara,
-            $kilometrimaara,
-            $huollon_nimi,
-            $kuvaus,
-            $hinta
-        );
+            $tiedostot = $_FILES["kuittikuvat"];
 
-        if ($stmt->execute()) {
+            $sallitut_tyypit = [
+                "image/jpeg" => "jpg",
+                "image/png" => "png",
+                "image/webp" => "webp"
+            ];
 
-            $stmt->close();
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
 
-            header("Location: katsele_huoltoja.php?viesti=huolto_lisatty");
-            exit();
+            foreach ($tiedostot["name"] as $i => $nimi) {
 
-        } else {
-            $virhe = "Huollon lisääminen epäonnistui: " . $stmt->error;
-            $stmt->close();
+                // Ohitetaan tyhjä tiedostovalinta
+                if ($tiedostot["error"][$i] === UPLOAD_ERR_NO_FILE) {
+                    continue;
+                }
+
+                if ($tiedostot["error"][$i] !== UPLOAD_ERR_OK) {
+                    $virhe = "Kuvan lataamisessa tapahtui virhe.";
+                    break;
+                }
+
+                // Tarkistetaan kuvan koko (5 Mt)
+                if ($tiedostot["size"][$i] > 5 * 1024 * 1024) {
+                    $virhe = "Yhden kuvan koko saa olla enintään 5 Mt.";
+                    break;
+                }
+
+                // Tarkistetaan tiedoston todellinen tyyppi
+                $mime = $finfo->file($tiedostot["tmp_name"][$i]);
+
+                if (!isset($sallitut_tyypit[$mime])) {
+                    $virhe = "Vain JPG-, PNG- ja WEBP-kuvat ovat sallittuja.";
+                    break;
+                }
+
+                // Varmistetaan, että tiedosto on oikea kuvatiedosto
+                if (getimagesize($tiedostot["tmp_name"][$i]) === false) {
+                    $virhe = "Valittu tiedosto ei ole kelvollinen kuva.";
+                    break;
+                }
+
+                // Luodaan kuvalle yksilöllinen nimi
+                $uusi_nimi = bin2hex(random_bytes(16))
+                    . "." . $sallitut_tyypit[$mime];
+
+                $kuvat[] = [
+                    "tmp" => $tiedostot["tmp_name"][$i],
+                    "nimi" => $uusi_nimi,
+                    "polku" => "uploads/huollot/" . $uusi_nimi
+                ];
+            }
+        }
+
+        // Tallennetaan huolto ja kuvat
+        if ($virhe === "") {
+
+            $siirretyt_kuvat = [];
+
+            try {
+
+                $yhteys->begin_transaction();
+
+                // Tallennetaan huolto tietokantaan
+                $sql = "INSERT INTO huollot
+                        (auto_id, paivamaara, kilometrimaara,
+                         huollon_nimi, kuvaus, hinta)
+                        VALUES (?, ?, ?, ?, ?, ?)";
+
+                $stmt = $yhteys->prepare($sql);
+
+                $stmt->bind_param(
+                    "isissd",
+                    $auto_id,
+                    $paivamaara,
+                    $kilometrimaara,
+                    $huollon_nimi,
+                    $kuvaus,
+                    $hinta
+                );
+
+                $stmt->execute();
+
+                $huolto_id = $yhteys->insert_id;
+
+                $stmt->close();
+
+                // Valmistellaan kuvien tietokantaan tallennus
+                $sql = "INSERT INTO huollon_kuvat
+                        (huolto_id, tiedostopolku)
+                        VALUES (?, ?)";
+
+                $kuva_stmt = $yhteys->prepare($sql);
+
+                foreach ($kuvat as $kuva) {
+
+                    $kohde = $kuvakansio . $kuva["nimi"];
+
+                    // Siirretään kuva palvelimen kansioon
+                    if (!move_uploaded_file($kuva["tmp"], $kohde)) {
+                        throw new Exception("Kuvan tallentaminen epäonnistui.");
+                    }
+                    $siirretyt_kuvat[] = $kohde;
+
+                    // Tallennetaan kuvan polku tietokantaan
+                    $polku = $kuva["polku"];
+                    $kuva_stmt->bind_param(
+                        "is",
+                        $huolto_id,
+                        $polku
+                    );
+                    $kuva_stmt->execute();
+                }
+                $kuva_stmt->close();
+
+                // Vahvistetaan tietokantamuutokset
+                $yhteys->commit();
+
+                header("Location: katsele_huoltoja.php?viesti=huolto_lisatty");
+                exit();
+
+            } catch (Throwable $e) {
+
+                // Perutaan tietokantamuutokset
+                $yhteys->rollback();
+
+                // Poistetaan mahdollisesti tallennetut kuvat
+                foreach ($siirretyt_kuvat as $polku) {
+                    if (file_exists($polku)) {
+                        unlink($polku);
+                    }
+                }
+
+                $virhe = "Tallennusvirhe: " . $e->getMessage();
+            }
         }
     }
 }
@@ -91,6 +206,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 </head>
 
 <body>
+
 <header class="site-header">
     <a href="../index.php" class="logo">Huollot</a>
     <nav>
@@ -110,27 +226,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         <h1>Lisää uusi huolto</h1>
         <p>Syötä uuden huollon tiedot.</p>
         <?php if ($virhe !== "") { ?>
-            <div class="virhe">
-                <?php echo htmlspecialchars($virhe); ?>
-            </div>
+            <div class="virhe"><?php echo htmlspecialchars($virhe); ?></div>
         <?php } ?>
         <?php if ($ajoneuvot->num_rows > 0) { ?>
-            <form method="POST">
+            <form method="POST" enctype="multipart/form-data">
                 <label for="auto_id">Ajoneuvo:</label>
                 <select id="auto_id" name="auto_id" required>
                     <option value="">Valitse ajoneuvo</option>
                     <?php while ($ajoneuvo = $ajoneuvot->fetch_assoc()) { ?>
                         <option
                             value="<?php echo $ajoneuvo["auto_id"]; ?>"
-                            <?php echo ($auto_id == $ajoneuvo["auto_id"]) ? "selected" : ""; ?>
-                        >
-                            <?php
-                            echo htmlspecialchars(
-                                $ajoneuvo["merkki"] . " " .
-                                $ajoneuvo["malli"] . " (" .
-                                $ajoneuvo["reknro"] . ")"
-                            );
-                            ?>
+                            <?php echo ($auto_id == $ajoneuvo["auto_id"]) ? "selected" : ""; ?>>
+                            <?php echo htmlspecialchars($ajoneuvo["merkki"] . " " .$ajoneuvo["malli"] . " (" .$ajoneuvo["reknro"] . ")");?>
                         </option>
                     <?php } ?>
                 </select>
@@ -161,18 +268,24 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                        min="0" step="0.01"
                        value="<?php echo htmlspecialchars($hinta); ?>">
 
+                <label for="kuittikuvat">Kuittikuvat:</label>
+                <input type="file"
+                       id="kuittikuvat"
+                       name="kuittikuvat[]"
+                       accept="image/jpeg,image/png,image/webp"
+                       multiple>
+                <small>
+                    Voit valita useita kuvia. Sallitut tiedostomuodot:
+                    JPG, PNG ja WEBP. Enimmäiskoko 5 Mt per kuva.
+                </small>
                 <button type="submit">Lisää huolto</button>
             </form>
         <?php } else { ?>
             <p>Et ole vielä lisännyt yhtään ajoneuvoa.</p>
-            <a href="lisaa_ajoneuvo.php">
-                Lisää ensin ajoneuvo
-            </a>
+            <a href="lisaa_ajoneuvo.php">Lisää ensin ajoneuvo</a>
         <?php } ?>
         <p>
-            <a href="katsele_huoltoja.php">
-                ← Takaisin huoltojen listaukseen
-            </a>
+            <a href="katsele_huoltoja.php"> ← Takaisin huoltojen listaukseen</a>
         </p>
     </div>
 </main>
